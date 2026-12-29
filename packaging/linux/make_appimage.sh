@@ -4,8 +4,10 @@
 #   packaging/linux/make_appimage.sh [VERSION]
 #
 # VERSION defaults to lfeditor.__version__. Output: dist/LFPlusEditor-<VERSION>-x86_64.AppImage
-# Requires: a prior `pyinstaller packaging/lfeditor.spec`, plus `appimagetool` on PATH or
-# downloadable (the script fetches it if missing). Run from the repo root.
+# Requires: a prior `pyinstaller packaging/lfeditor.spec`. Run from the repo root.
+# If appimagetool is not on PATH, this script downloads the pinned 1.9.1 release and
+# verifies its SHA-256. The matching type2 runtime is pinned the same way so the
+# packager does not fetch the mutable `continuous` assets.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -32,19 +34,43 @@ else
     : > "$APPDIR/lfeditor.png"
 fi
 
-# fetch appimagetool if it isn't already available
+APPIMAGETOOL_VERSION="1.9.1"
+APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+RUNTIME_VERSION="20251108"
+RUNTIME_SHA256="2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+
+download_verified() {
+    local url="$1" dest="$2" sha="$3"
+    echo "downloading $(basename "$dest")…"
+    curl -fsSL --retry 3 -o "$dest" "$url"
+    echo "$sha  $dest" | sha256sum -c
+}
+
+# fetch pinned appimagetool if it isn't already available
 TOOL="$(command -v appimagetool || true)"
 if [ -z "$TOOL" ]; then
     TOOL="build/appimagetool"
     if [ ! -x "$TOOL" ]; then
-        echo "downloading appimagetool…"
-        curl -fsSL -o "$TOOL" \
-          "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+        download_verified \
+          "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage" \
+          "$TOOL" "$APPIMAGETOOL_SHA256"
         chmod +x "$TOOL"
+    else
+        echo "$APPIMAGETOOL_SHA256  $TOOL" | sha256sum -c
     fi
+fi
+
+RUNTIME="build/runtime-x86_64"
+if [ ! -f "$RUNTIME" ]; then
+    download_verified \
+      "https://github.com/AppImage/type2-runtime/releases/download/${RUNTIME_VERSION}/runtime-x86_64" \
+      "$RUNTIME" "$RUNTIME_SHA256"
+    chmod +x "$RUNTIME"
+else
+    echo "$RUNTIME_SHA256  $RUNTIME" | sha256sum -c
 fi
 
 OUT="dist/LFPlusEditor-${VERSION}-x86_64.AppImage"
 # ARCH is required by appimagetool; --appimage-extract-and-run avoids needing FUSE on CI runners.
-ARCH=x86_64 "$TOOL" --appimage-extract-and-run "$APPDIR" "$OUT"
+ARCH=x86_64 "$TOOL" --appimage-extract-and-run --runtime-file "$RUNTIME" "$APPDIR" "$OUT"
 echo "wrote $OUT"
