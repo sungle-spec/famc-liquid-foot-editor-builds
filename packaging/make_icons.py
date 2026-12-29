@@ -26,7 +26,8 @@ from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPen, QPixma
 
 OUT = Path(__file__).resolve().parent / "icons"
 
-# Match the editor theme (lfeditor/ui/theme.py): dark panel + FAMC cyan.
+# Dark tile + FAMC cyan. Cyan matches lfeditor/ui/theme.py ACCENT; the tile
+# colours are specific to this icon and are not the current editor window palette.
 BG = "#0e1620"
 PANEL = "#16212e"
 ACCENT = "#36c9d4"
@@ -95,7 +96,14 @@ def main() -> int:
 
         imgs = [_to_pil(render(s)) for s in (16, 32, 48, 64, 128, 256)]
         ico = OUT / "app.ico"
-        imgs[0].save(str(ico), format="ICO", sizes=[(im.width, im.height) for im in imgs])
+        # Pillow ignores any requested size larger than the image passed to save(), so the
+        # 256 px render has to be the base; the smaller pre-rendered sizes are appended.
+        imgs[-1].save(
+            str(ico),
+            format="ICO",
+            sizes=[(im.width, im.height) for im in imgs],
+            append_images=imgs[:-1],
+        )
         print(f"wrote {ico}")
     except ImportError:
         print("Pillow not installed — skipping app.ico (Windows icon)")

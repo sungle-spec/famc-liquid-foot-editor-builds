@@ -5,5 +5,5 @@ GenericName=MIDI Foot Controller Editor
 Comment=Editor for the FAMC Liquid Foot+ MIDI foot controller
 Exec=LFPlusEditor
 Icon=lfeditor
-Categories=AudioVideo;Audio;Utility;
+Categories=AudioVideo;Audio;
 Terminal=false

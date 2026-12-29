@@ -1,12 +1,15 @@
 name: build
 
-# Builds the LF+ Editor standalone bundles for Windows, Linux and macOS from the SOURCE repo
-# (sungle-spec/famc-liquid-foot-usb-editor) at any branch or tag, and — when release_tag is
-# given — publishes them as a GitHub Release on THIS repo. PyInstaller can't cross-compile, so
-# each OS bundle is produced on its own native runner.
+# Builds the LF+ Editor and LF+ Firmware Loader standalone bundles for Windows, Linux
+# and macOS from the SOURCE repo (sungle-spec/famc-liquid-foot-usb-editor) at any
+# branch or tag, and — when release_tag is given — publishes them as a GitHub Release
+# on THIS repo. PyInstaller can't cross-compile, so each OS bundle is produced on its
+# own native runner.
 #
-# Setup (once): add a fine-grained PAT with *contents: read* on the source repo as the
 # The source repo is public, so the checkout needs no token.
+#
+# Linux stays on ubuntu-22.04 so the AppImage keeps an older glibc baseline. That
+# runner image is deprecated and scheduled for retirement on 17 April 2027.
 
 on:
   workflow_dispatch:
@@ -15,12 +18,15 @@ on:
         description: "Source ref to build (branch, tag or SHA of famc-liquid-foot-usb-editor)"
         default: "main"
       release_tag:
-        description: "Publish a Release with this tag (e.g. v0.0.3). Leave empty for artifacts only."
+        description: "Publish a Release with this tag (e.g. v0.0.22). Leave empty for artifacts only."
         default: ""
+  pull_request:
 
 env:
   PYTHON_VERSION: "3.12"
   SRC_REPO: sungle-spec/famc-liquid-foot-usb-editor
+  SRC_REF: ${{ inputs.ref || 'main' }}
+  RELEASE_TAG: ${{ inputs.release_tag }}
 
 jobs:
   build:
@@ -29,15 +35,17 @@ jobs:
       matrix:
         os: [ubuntu-22.04, windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4            # this repo: packaging/
+      - uses: actions/checkout@v7            # this repo: packaging/
       - name: Check out the source repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: ${{ env.SRC_REPO }}
-          ref: ${{ inputs.ref }}
+          ref: ${{ env.SRC_REF }}
           path: src
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install Qt/runtime system libs (Linux)
@@ -87,43 +95,52 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         working-directory: src
+        env:
+          EDITOR_VERSION: ${{ steps.ver.outputs.version }}
+          LOADER_VERSION: ${{ steps.fwver.outputs.version }}
         run: |
           set -e
           ./dist/LFPlusEditor/LFPlusEditor --selftest
           ./dist/LFFirmwareLoader/LFFirmwareLoader --selftest
-          bash packaging/linux/make_appimage.sh "${{ steps.ver.outputs.version }}"
-          (cd dist && zip -qr "LFFirmwareLoader-${{ steps.fwver.outputs.version }}-linux-x64.zip" LFFirmwareLoader)
+          bash packaging/linux/make_appimage.sh "$EDITOR_VERSION"
+          (cd dist && zip -qr "LFFirmwareLoader-${LOADER_VERSION}-linux-x64.zip" LFFirmwareLoader)
 
       - name: Package + selftest (macOS)
         if: runner.os == 'macOS'
         shell: bash
         working-directory: src
+        env:
+          EDITOR_VERSION: ${{ steps.ver.outputs.version }}
+          LOADER_VERSION: ${{ steps.fwver.outputs.version }}
         run: |
           set -e
           ./dist/LFPlusEditor/LFPlusEditor --selftest
           ./dist/LFFirmwareLoader/LFFirmwareLoader --selftest
           cd dist
           ditto -c -k --sequesterRsrc --keepParent \
-            "LF+ Editor (native).app" "LFPlusEditor-${{ steps.ver.outputs.version }}-macos-arm64.zip"
+            "LF+ Editor (native).app" "LFPlusEditor-${EDITOR_VERSION}-macos-arm64.zip"
           ditto -c -k --sequesterRsrc --keepParent \
-            "LF+ Firmware Loader.app" "LFFirmwareLoader-${{ steps.fwver.outputs.version }}-macos-arm64.zip"
+            "LF+ Firmware Loader.app" "LFFirmwareLoader-${LOADER_VERSION}-macos-arm64.zip"
 
       - name: Package + selftest (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         working-directory: src
+        env:
+          EDITOR_VERSION: ${{ steps.ver.outputs.version }}
+          LOADER_VERSION: ${{ steps.fwver.outputs.version }}
         run: |
-          $v = "${{ steps.ver.outputs.version }}"
+          $v = $env:EDITOR_VERSION
           $p = Start-Process -FilePath "dist/LFPlusEditor/LFPlusEditor.exe" -ArgumentList "--selftest" -Wait -PassThru
           if ($p.ExitCode -ne 0) { Write-Error "selftest failed (exit $($p.ExitCode))"; exit 1 }
           $q = Start-Process -FilePath "dist/LFFirmwareLoader/LFFirmwareLoader.exe" -ArgumentList "--selftest" -Wait -PassThru
           if ($q.ExitCode -ne 0) { Write-Error "loader selftest failed (exit $($q.ExitCode))"; exit 1 }
           Compress-Archive -Path "dist/LFPlusEditor" -DestinationPath "dist/LFPlusEditor-$v-windows-x64.zip" -Force
-          $fv = "${{ steps.fwver.outputs.version }}"
+          $fv = $env:LOADER_VERSION
           Compress-Archive -Path "dist/LFFirmwareLoader" -DestinationPath "dist/LFFirmwareLoader-$fv-windows-x64.zip" -Force
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ runner.os }}-package
           path: |
@@ -133,34 +150,38 @@ jobs:
 
   release:
     needs: build
-    if: inputs.release_tag != ''
+    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - name: Check out the source repo (version check)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: ${{ env.SRC_REPO }}
-          ref: ${{ inputs.ref }}
+          ref: ${{ env.SRC_REF }}
           path: src
           fetch-depth: 0   # full history, needed to diff against the previous release below
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Verify release_tag matches __version__
         shell: bash
         working-directory: src
+        env:
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+          SRC_REF: ${{ env.SRC_REF }}
         run: |
-          tag="${{ inputs.release_tag }}"; tag="${tag#v}"
+          tag="${RELEASE_TAG}"; tag="${tag#v}"
           ver="$(python -c 'import lfeditor; print(lfeditor.__version__)')"
-          echo "tag=$tag  __version__=$ver"
+          fw="$(python -c 'import lffirmware; print(lffirmware.__version__)')"
+          echo "tag=$tag  lfeditor.__version__=$ver  lffirmware.__version__=$fw"
           if [ "$tag" != "$ver" ]; then
-            echo "::error::release_tag v$tag does not match lfeditor.__version__ ($ver) at ref '${{ inputs.ref }}'"
+            echo "::error::release_tag v$tag does not match lfeditor.__version__ ($ver) at ref '$SRC_REF'"
             exit 1
           fi
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
       - name: Generate SHA-256 checksums
@@ -188,8 +209,10 @@ jobs:
         working-directory: src
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SRC_REF: ${{ env.SRC_REF }}
         run: |
           cur_sha="$(git rev-parse HEAD)"
+          fw="$(python -c 'import lffirmware; print(lffirmware.__version__)')"
           prev_tag=""
           prev_sha=""
           # Most recent EXISTING vX.Y.Z release on this repo (excludes the firmware-loader
@@ -216,16 +239,17 @@ jobs:
               echo "auto-generated notes, or the previous release predates this mechanism.)*"
               echo
             fi
-            echo "Built from ${{ env.SRC_REPO }}@${{ inputs.ref }} ($cur_sha)."
+            echo "Built from ${SRC_REPO}@${SRC_REF} ($cur_sha)."
+            echo "Includes LF+ Firmware Loader ${fw}."
             echo "<!-- source-sha: $cur_sha -->"
           } > "$GITHUB_WORKSPACE/RELEASE_NOTES.md"
           echo "----- RELEASE_NOTES.md -----"
           cat "$GITHUB_WORKSPACE/RELEASE_NOTES.md"
 
       - name: Publish GitHub Release (on this repo)
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ inputs.release_tag }}
+          tag_name: ${{ env.RELEASE_TAG }}
           body_path: RELEASE_NOTES.md
           files: |
             artifacts/**/*
